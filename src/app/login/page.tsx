@@ -1,23 +1,30 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
 import { LoginForm } from "./login-form";
-import { Logo } from "@/components/sidebar";
+import { AuthCard } from "@/components/auth-card";
+import { getSession, safeNext } from "@/lib/session";
 
 export const metadata = { title: "Sign in" };
+export const dynamic = "force-dynamic";
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
-  const { next } = await searchParams;
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string; invite?: string }> }) {
+  const { next, invite } = await searchParams;
+  if (!invite && (await getSession())) redirect(safeNext(next));
+  const q = new URLSearchParams(Object.entries({ next, invite }).filter(([, v]) => v) as [string, string][]).toString();
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 px-4">
-      <div className="w-full max-w-sm">
-        <div className="mb-6 flex justify-center">
-          <Logo />
-        </div>
-        <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm">
-          <h1 className="text-base font-semibold">Sign in to your workspace</h1>
-          <p className="mb-5 mt-1 text-sm text-zinc-500">Enter your workspace password to continue.</p>
-          <LoginForm next={next} />
-        </div>
-        <p className="mt-4 text-center text-xs text-zinc-400">Client onboarding, operated by your Claude.</p>
-      </div>
-    </div>
+    <AuthCard
+      title="Sign in to ClientFlow"
+      subtitle="Welcome back."
+      footer={
+        <>
+          New to ClientFlow?{" "}
+          <Link href={`/signup${q ? `?${q}` : ""}`} className="font-medium text-indigo-600 hover:underline">
+            Create an account
+          </Link>
+        </>
+      }
+    >
+      <LoginForm next={next} invite={invite} />
+    </AuthCard>
   );
 }

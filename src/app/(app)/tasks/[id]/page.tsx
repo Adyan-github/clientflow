@@ -1,3 +1,4 @@
+import { requireCtx } from "@/lib/session";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 import { getTask } from "@/lib/services";
@@ -8,9 +9,10 @@ import { TaskEditForm } from "@/components/forms";
 export const metadata = { title: "Edit task" };
 
 export default async function TaskPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ back?: string }> }) {
+  const ctx = await requireCtx();
   const { id } = await params;
   const { back } = await searchParams;
-  const task = await orNotFound(getTask(id));
+  const task = await orNotFound(getTask(ctx, id));
   const backHref = back && back.startsWith("/") && !back.startsWith("//") ? back : "/tasks";
   return (
     <div className="mx-auto max-w-2xl">

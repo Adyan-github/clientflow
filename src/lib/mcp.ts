@@ -5,7 +5,6 @@ import * as svc from "./services";
 import { CLIENT_STATUSES, PROJECT_STATUSES, TASK_STATUSES, PRIORITIES } from "./validation";
 
 const DATE = "Date in YYYY-MM-DD format";
-const appUrl = () => (process.env.APP_URL || "").replace(/\/$/, "");
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -26,9 +25,9 @@ async function run(fn: () => Promise<ToolResult>): Promise<ToolResult> {
   }
 }
 
-const link = (path: string) => (appUrl() ? `${appUrl()}${path}` : path);
 
-export function buildMcpServer(): McpServer {
+export function buildMcpServer(ctx: svc.Ctx, baseUrl: string): McpServer {
+  const link = (path: string) => `${baseUrl}${path}`;
   const server = new McpServer(
     { name: "clientflow", version: "1.0.0" },
     {
@@ -59,7 +58,7 @@ export function buildMcpServer(): McpServer {
     },
     (args) =>
       run(async () => {
-        const c = await svc.createClient(args, "mcp");
+        const c = await svc.createClient(ctx, args);
         return ok(`Created client "${c.company_name}" (id ${c.id}). View: ${link(`/clients/${c.id}`)}`, c);
       }),
   );
@@ -80,7 +79,7 @@ export function buildMcpServer(): McpServer {
     },
     ({ project_name, ...rest }) =>
       run(async () => {
-        const p = await svc.createProject({ ...rest, name: project_name }, "mcp");
+        const p = await svc.createProject(ctx, { ...rest, name: project_name });
         return ok(`Created onboarding project "${p.name}" (id ${p.id}). View: ${link(`/projects/${p.id}`)}`, p);
       }),
   );
@@ -106,7 +105,7 @@ export function buildMcpServer(): McpServer {
     },
     ({ task_title, ...rest }) =>
       run(async () => {
-        const r = await svc.createTask({ ...rest, title: task_title }, "mcp");
+        const r = await svc.createTask(ctx, { ...rest, title: task_title });
         const extra = r.project_auto_created ? ` A new project "${r.project.name}" was created for it.` : "";
         return ok(`Created task "${r.task.title}" (id ${r.task.id}) in project "${r.project.name}".${extra}`, r);
       }),
@@ -130,7 +129,7 @@ export function buildMcpServer(): McpServer {
     },
     ({ task_id, ...patch }) =>
       run(async () => {
-        const t = await svc.updateTask(task_id, patch, "mcp");
+        const t = await svc.updateTask(ctx, task_id, patch);
         return ok(`Updated task "${t.title}" (${Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined).join(", ")}).`, t);
       }),
   );
@@ -148,7 +147,7 @@ export function buildMcpServer(): McpServer {
     },
     (args) =>
       run(async () => {
-        const rows = await svc.listClients(args);
+        const rows = await svc.listClients(ctx, args);
         const data = rows.map((c) => ({
           id: c.id,
           company_name: c.company_name,
@@ -175,7 +174,7 @@ export function buildMcpServer(): McpServer {
     },
     ({ client_id }) =>
       run(async () => {
-        const d = await svc.getClientDetails(client_id);
+        const d = await svc.getClientDetails(ctx, client_id);
         return ok(`${d.client.company_name}: ${d.progress.progress_percent}% complete. View: ${link(`/clients/${d.client.id}`)}`, d);
       }),
   );
@@ -196,7 +195,7 @@ export function buildMcpServer(): McpServer {
     },
     (args) =>
       run(async () => {
-        const rows = await svc.listTasks(args);
+        const rows = await svc.listTasks(ctx, args);
         return ok(`${rows.length} task(s).`, rows);
       }),
   );
@@ -222,7 +221,7 @@ export function buildMcpServer(): McpServer {
     },
     ({ client_id, ...patch }) =>
       run(async () => {
-        const c = await svc.updateClient(client_id, patch, "mcp");
+        const c = await svc.updateClient(ctx, client_id, patch);
         return ok(`Updated client "${c.company_name}".`, c);
       }),
   );
@@ -243,13 +242,13 @@ export function buildMcpServer(): McpServer {
     ({ task_id, confirm }) =>
       run(async () => {
         if (confirm !== true) {
-          const t = await svc.getTask(task_id);
+          const t = await svc.getTask(ctx, task_id);
           return ok(
             `Not deleted yet. Ask the user to confirm deleting task "${t.title}" for ${t.company_name}, then call delete_task again with confirm=true.`,
             { task_id: t.id, title: t.title, company_name: t.company_name, status: t.status },
           );
         }
-        const r = await svc.deleteTask(task_id, "mcp");
+        const r = await svc.deleteTask(ctx, task_id);
         return ok(`Deleted task "${r.title}" (${r.company_name}).`, r);
       }),
   );
@@ -268,7 +267,7 @@ export function buildMcpServer(): McpServer {
     },
     ({ project_id, status }) =>
       run(async () => {
-        const p = await svc.updateProject(project_id, { status }, "mcp");
+        const p = await svc.updateProject(ctx, project_id, { status });
         return ok(`Project "${p.name}" is now ${status}.`, p);
       }),
   );
@@ -283,7 +282,7 @@ export function buildMcpServer(): McpServer {
     },
     (args) =>
       run(async () => {
-        const rows = await svc.listProjects(args);
+        const rows = await svc.listProjects(ctx, args);
         return ok(`${rows.length} project(s).`, rows);
       }),
   );
@@ -298,7 +297,7 @@ export function buildMcpServer(): McpServer {
     },
     () =>
       run(async () => {
-        const s = await svc.getDashboardStats();
+        const s = await svc.getDashboardStats(ctx);
         return ok("Onboarding dashboard summary.", s);
       }),
   );

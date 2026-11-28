@@ -1,3 +1,4 @@
+import { requireCtx } from "@/lib/session";
 import Link from "next/link";
 import { ChevronLeft, ListTodo } from "lucide-react";
 import { getProject, listTasks } from "@/lib/services";
@@ -8,9 +9,10 @@ import { ConfirmDeleteButton, NewTaskForm, ProjectEditToggle, ProjectStatusSelec
 import { TaskTable } from "@/components/task-table";
 
 export default async function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
+  const ctx = await requireCtx();
   const { id } = await params;
-  const project = await orNotFound(getProject(id));
-  const tasks = await listTasks({ project_id: project.id });
+  const project = await orNotFound(getProject(ctx, id));
+  const tasks = await listTasks(ctx, { project_id: project.id });
   const del = deleteProjectAction.bind(null, project.id, project.client_id);
   return (
     <>

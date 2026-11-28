@@ -1,3 +1,4 @@
+import { requireCtx } from "@/lib/session";
 import Link from "next/link";
 import { Plus, Users } from "lucide-react";
 import { listClients } from "@/lib/services";
@@ -8,9 +9,10 @@ import { FilterSelect } from "@/components/forms";
 export const metadata = { title: "Clients" };
 
 export default async function ClientsPage({ searchParams }: { searchParams: Promise<{ status?: string; q?: string }> }) {
+  const ctx = await requireCtx();
   const sp = await searchParams;
   const status = (CLIENT_STATUSES as readonly string[]).includes(sp.status ?? "") ? (sp.status as ClientStatus) : undefined;
-  const clients = await listClients({ status, search: sp.q });
+  const clients = await listClients(ctx, { status, search: sp.q });
 
   return (
     <>

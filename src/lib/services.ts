@@ -28,8 +28,20 @@ import {
 
 export type Source = "web" | "mcp";
 
+/**
+ * Every service call runs inside a workspace context. All reads and writes are filtered by
+ * ctx.workspaceId, and the database's composite foreign keys prevent cross-workspace references.
+ */
+export interface Ctx {
+  workspaceId: string;
+  userId: string | null;
+  actor: string;
+  source: Source;
+}
+
 export interface Client {
   id: string;
+  workspace_id: string;
   company_name: string;
   contact_person: string;
   email: string;
@@ -55,6 +67,7 @@ export type ClientSummary = Client & Progress & { project_count: number };
 
 export interface Project {
   id: string;
+  workspace_id: string;
   client_id: string;
   name: string;
   description: string | null;
@@ -69,6 +82,7 @@ export type ProjectSummary = Project & Progress & { company_name: string };
 
 export interface Task {
   id: string;
+  workspace_id: string;
   project_id: string;
   client_id: string;
   title: string;
@@ -92,6 +106,7 @@ export interface Activity {
   action: string;
   description: string;
   source: Source;
+  actor: string | null;
   created_at: string;
   company_name: string | null;
 }
@@ -137,12 +152,13 @@ type Tx = ReturnType<typeof sql>;
 
 async function log(
   db: Tx,
+  ctx: Ctx,
   entry: { action: string; description: string; client_id?: string | null; project_id?: string | null; task_id?: string | null },
-  source: Source,
 ) {
   await db`
-    insert into activity_logs (action, description, client_id, project_id, task_id, source)
-    values (${entry.action}, ${entry.description}, ${entry.client_id ?? null}, ${entry.project_id ?? null}, ${entry.task_id ?? null}, ${source})`;
+    insert into activity_logs (workspace_id, action, description, client_id, project_id, task_id, source, user_id, actor)
+    values (${ctx.workspaceId}, ${entry.action}, ${entry.description}, ${entry.client_id ?? null}, ${entry.project_id ?? null},
+            ${entry.task_id ?? null}, ${ctx.source}, ${ctx.userId}, ${ctx.actor})`;
 }
 
 /* SQL fragment computing task progress columns for a set of tasks joined as t. */
@@ -155,38 +171,37 @@ const PROGRESS_COLS = `
 
 /* ---------------------------------------------------------------- clients */
 
-export async function listClients(opts: { status?: ClientStatus; search?: string } = {}): Promise<ClientSummary[]> {
-  const db = sql();
+export async function listClients(ctx: Ctx, opts: { status?: ClientStatus; search?: string } = {}): Promise<ClientSummary[]> {
   const search = opts.search?.trim() ? `%${opts.search.trim()}%` : null;
-  return db.unsafe(
+  return sql().unsafe(
     `select c.*, ${PROGRESS_COLS},
        (select count(*)::int from onboarding_projects p where p.client_id = c.id) as project_count
      from clients c
      left join onboarding_tasks t on t.client_id = c.id
-     where ($1::text is null or c.status = $1)
-       and ($2::text is null or c.company_name ilike $2 or c.contact_person ilike $2 or c.email ilike $2)
+     where c.workspace_id = $1
+       and ($2::text is null or c.status = $2)
+       and ($3::text is null or c.company_name ilike $3 or c.contact_person ilike $3 or c.email ilike $3)
      group by c.id
      order by c.created_at desc`,
-    [opts.status ?? null, search],
+    [ctx.workspaceId, opts.status ?? null, search],
   ) as unknown as Promise<ClientSummary[]>;
 }
 
-export async function getClient(id: string): Promise<Client> {
+export async function getClient(ctx: Ctx, id: string): Promise<Client> {
   const cid = parseId(id, "client_id");
-  const [c] = await sql()<Client[]>`select * from clients where id = ${cid}`;
+  const [c] = await sql()<Client[]>`select * from clients where id = ${cid} and workspace_id = ${ctx.workspaceId}`;
   if (!c) throw new ServiceError("NOT_FOUND", `No client found with id ${cid}`);
   return c;
 }
 
-export async function getClientDetails(id: string) {
-  const client = await getClient(id);
+export async function getClientDetails(ctx: Ctx, id: string) {
+  const client = await getClient(ctx, id);
   const [projects, tasks, activity] = await Promise.all([
-    listProjects({ client_id: client.id }),
-    listTasks({ client_id: client.id }),
-    listActivity({ client_id: client.id, limit: 20 }),
+    listProjects(ctx, { client_id: client.id }),
+    listTasks(ctx, { client_id: client.id }),
+    listActivity(ctx, { client_id: client.id, limit: 20 }),
   ]);
-  const progress = computeProgress(tasks);
-  return { client, progress, projects, tasks, activity };
+  return { client, progress: computeProgress(tasks), projects, tasks, activity };
 }
 
 function computeProgress(tasks: Pick<Task, "status" | "due_date">[]): Progress {
@@ -203,121 +218,122 @@ function computeProgress(tasks: Pick<Task, "status" | "due_date">[]): Progress {
   };
 }
 
-export async function createClient(input: CreateClientInput, source: Source): Promise<Client> {
+export async function createClient(ctx: Ctx, input: CreateClientInput): Promise<Client> {
   const d = parse(createClientSchema, input);
   return sql().begin(async (db) => {
     const [c] = await db<Client[]>`
-      insert into clients (company_name, contact_person, email, phone, industry, start_date, expected_completion_date, status, notes)
-      values (${d.company_name}, ${d.contact_person}, ${d.email}, ${d.phone ?? null}, ${d.industry ?? null},
+      insert into clients (workspace_id, company_name, contact_person, email, phone, industry, start_date, expected_completion_date, status, notes)
+      values (${ctx.workspaceId}, ${d.company_name}, ${d.contact_person}, ${d.email}, ${d.phone ?? null}, ${d.industry ?? null},
               ${d.start_date ?? null}, ${d.expected_completion_date ?? null}, ${d.status ?? "not_started"}, ${d.notes ?? null})
       returning *`;
-    await log(db as unknown as Tx, { action: "client_created", description: `Client "${c.company_name}" created`, client_id: c.id }, source);
+    await log(db as unknown as Tx, ctx, { action: "client_created", description: `Client "${c.company_name}" created`, client_id: c.id });
     return c;
   }) as Promise<Client>;
 }
 
-export async function updateClient(id: string, input: UpdateClientInput, source: Source): Promise<Client> {
+export async function updateClient(ctx: Ctx, id: string, input: UpdateClientInput): Promise<Client> {
   const cid = parseId(id, "client_id");
   const supplied = defined(parse(updateClientSchema, input));
   if (Object.keys(supplied).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
-  const existing = await getClient(cid);
+  const existing = await getClient(ctx, cid);
   const patch = changed(supplied, existing);
   if (Object.keys(patch).length === 0) return existing;
   const start = patch.start_date !== undefined ? patch.start_date : existing.start_date;
   const end = patch.expected_completion_date !== undefined ? patch.expected_completion_date : existing.expected_completion_date;
   if (start && end && end < start) throw new ServiceError("VALIDATION", "Expected completion date cannot be before the start date");
   return sql().begin(async (db) => {
-    const [c] = await db<Client[]>`update clients set ${db(patch as Record<string, unknown>, Object.keys(patch))} where id = ${cid} returning *`;
+    const [c] = await db<Client[]>`
+      update clients set ${db(patch as Record<string, unknown>, Object.keys(patch))}
+      where id = ${cid} and workspace_id = ${ctx.workspaceId} returning *`;
     const fields = Object.keys(patch).map((k) => k.replace(/_/g, " ")).join(", ");
-    await log(db as unknown as Tx, { action: "client_updated", description: `Client "${c.company_name}" updated (${fields})`, client_id: c.id }, source);
+    await log(db as unknown as Tx, ctx, { action: "client_updated", description: `Client "${c.company_name}" updated (${fields})`, client_id: c.id });
     return c;
   }) as Promise<Client>;
 }
 
-export async function deleteClient(id: string, source: Source): Promise<{ deleted: true; company_name: string }> {
-  const c = await getClient(id);
+export async function deleteClient(ctx: Ctx, id: string): Promise<{ deleted: true; company_name: string }> {
+  const c = await getClient(ctx, id);
   await sql().begin(async (db) => {
-    await db`delete from clients where id = ${c.id}`;
-    await log(db as unknown as Tx, { action: "client_deleted", description: `Client "${c.company_name}" and all of its projects and tasks deleted` }, source);
+    await db`delete from clients where id = ${c.id} and workspace_id = ${ctx.workspaceId}`;
+    await log(db as unknown as Tx, ctx, { action: "client_deleted", description: `Client "${c.company_name}" and all of its projects and tasks deleted` });
   });
   return { deleted: true, company_name: c.company_name };
 }
 
 /* --------------------------------------------------------------- projects */
 
-export async function listProjects(opts: { client_id?: string; status?: ProjectStatus } = {}): Promise<ProjectSummary[]> {
+export async function listProjects(ctx: Ctx, opts: { client_id?: string; status?: ProjectStatus } = {}): Promise<ProjectSummary[]> {
   const cid = opts.client_id ? parseId(opts.client_id, "client_id") : null;
   return sql().unsafe(
     `select p.*, c.company_name, ${PROGRESS_COLS}
      from onboarding_projects p
      join clients c on c.id = p.client_id
      left join onboarding_tasks t on t.project_id = p.id
-     where ($1::uuid is null or p.client_id = $1) and ($2::text is null or p.status = $2)
+     where p.workspace_id = $1 and ($2::uuid is null or p.client_id = $2) and ($3::text is null or p.status = $3)
      group by p.id, c.company_name
      order by p.created_at desc`,
-    [cid, opts.status ?? null],
+    [ctx.workspaceId, cid, opts.status ?? null],
   ) as unknown as Promise<ProjectSummary[]>;
 }
 
-export async function getProject(id: string): Promise<ProjectSummary> {
+export async function getProject(ctx: Ctx, id: string): Promise<ProjectSummary> {
   const pid = parseId(id, "project_id");
   const rows = (await sql().unsafe(
     `select p.*, c.company_name, ${PROGRESS_COLS}
      from onboarding_projects p join clients c on c.id = p.client_id
      left join onboarding_tasks t on t.project_id = p.id
-     where p.id = $1 group by p.id, c.company_name`,
-    [pid],
+     where p.id = $1 and p.workspace_id = $2 group by p.id, c.company_name`,
+    [pid, ctx.workspaceId],
   )) as unknown as ProjectSummary[];
   if (!rows[0]) throw new ServiceError("NOT_FOUND", `No onboarding project found with id ${pid}`);
   return rows[0];
 }
 
-export async function createProject(input: CreateProjectInput, source: Source): Promise<Project> {
+export async function createProject(ctx: Ctx, input: CreateProjectInput): Promise<Project> {
   const d = parse(createProjectSchema, input);
-  const client = await getClient(d.client_id);
+  const client = await getClient(ctx, d.client_id);
   return sql().begin(async (db) => {
     const [p] = await db<Project[]>`
-      insert into onboarding_projects (client_id, name, description, status, start_date, expected_completion_date)
-      values (${client.id}, ${d.name}, ${d.description ?? null}, ${d.status ?? "active"},
+      insert into onboarding_projects (workspace_id, client_id, name, description, status, start_date, expected_completion_date)
+      values (${ctx.workspaceId}, ${client.id}, ${d.name}, ${d.description ?? null}, ${d.status ?? "active"},
               ${d.start_date ?? client.start_date ?? null}, ${d.expected_completion_date ?? client.expected_completion_date ?? null})
       returning *`;
     // A client with an onboarding project under way is "in progress".
     if (client.status === "not_started") await db`update clients set status = 'in_progress' where id = ${client.id}`;
-    await log(
-      db as unknown as Tx,
-      { action: "project_created", description: `Onboarding project "${p.name}" created for ${client.company_name}`, client_id: client.id, project_id: p.id },
-      source,
-    );
+    await log(db as unknown as Tx, ctx, {
+      action: "project_created",
+      description: `Onboarding project "${p.name}" created for ${client.company_name}`,
+      client_id: client.id,
+      project_id: p.id,
+    });
     return p;
   }) as Promise<Project>;
 }
 
-export async function updateProject(id: string, input: UpdateProjectInput, source: Source): Promise<Project> {
+export async function updateProject(ctx: Ctx, id: string, input: UpdateProjectInput): Promise<Project> {
   const pid = parseId(id, "project_id");
   const supplied = defined(parse(updateProjectSchema, input));
   if (Object.keys(supplied).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
-  const existing = await getProject(pid);
+  const existing = await getProject(ctx, pid);
   const patch = changed(supplied, existing);
   if (Object.keys(patch).length === 0) return existing;
   const start = patch.start_date !== undefined ? patch.start_date : existing.start_date;
   const end = patch.expected_completion_date !== undefined ? patch.expected_completion_date : existing.expected_completion_date;
   if (start && end && end < start) throw new ServiceError("VALIDATION", "Expected completion date cannot be before the start date");
   return sql().begin(async (db) => {
-    const [p] = await db<Project[]>`update onboarding_projects set ${db(patch as Record<string, unknown>, Object.keys(patch))} where id = ${pid} returning *`;
+    const [p] = await db<Project[]>`
+      update onboarding_projects set ${db(patch as Record<string, unknown>, Object.keys(patch))}
+      where id = ${pid} and workspace_id = ${ctx.workspaceId} returning *`;
     if (patch.status && patch.status !== existing.status) {
-      await log(
-        db as unknown as Tx,
-        {
-          action: "project_status_changed",
-          description: `Project "${p.name}" (${existing.company_name}) moved from ${label(existing.status)} to ${label(p.status)}`,
-          client_id: p.client_id,
-          project_id: p.id,
-        },
-        source,
-      );
+      await log(db as unknown as Tx, ctx, {
+        action: "project_status_changed",
+        description: `Project "${p.name}" (${existing.company_name}) moved from ${label(existing.status)} to ${label(p.status)}`,
+        client_id: p.client_id,
+        project_id: p.id,
+      });
       await syncClientStatus(db as unknown as Tx, p.client_id);
     } else {
-      await log(db as unknown as Tx, { action: "project_updated", description: `Project "${p.name}" updated`, client_id: p.client_id, project_id: p.id }, source);
+      await log(db as unknown as Tx, ctx, { action: "project_updated", description: `Project "${p.name}" updated`, client_id: p.client_id, project_id: p.id });
     }
     return p;
   }) as Promise<Project>;
@@ -334,99 +350,95 @@ async function syncClientStatus(db: Tx, clientId: string) {
   else if (r.active > 0) await db`update clients set status = 'in_progress' where id = ${clientId} and status in ('completed','not_started')`;
 }
 
-export async function deleteProject(id: string, source: Source) {
-  const p = await getProject(id);
+export async function deleteProject(ctx: Ctx, id: string) {
+  const p = await getProject(ctx, id);
   await sql().begin(async (db) => {
-    await db`delete from onboarding_projects where id = ${p.id}`;
-    await log(db as unknown as Tx, { action: "project_deleted", description: `Project "${p.name}" deleted (${p.company_name})`, client_id: p.client_id }, source);
+    await db`delete from onboarding_projects where id = ${p.id} and workspace_id = ${ctx.workspaceId}`;
+    await log(db as unknown as Tx, ctx, { action: "project_deleted", description: `Project "${p.name}" deleted (${p.company_name})`, client_id: p.client_id });
   });
   return { deleted: true as const, name: p.name };
 }
 
 /* ------------------------------------------------------------------ tasks */
 
-export async function listTasks(filter: TaskFilter = {}): Promise<TaskWithContext[]> {
+const TASK_SELECT = `
+  select t.*, c.company_name, p.name as project_name,
+    (t.status <> 'completed' and t.due_date < current_date) as is_overdue
+  from onboarding_tasks t
+  join clients c on c.id = t.client_id
+  join onboarding_projects p on p.id = t.project_id`;
+
+export async function listTasks(ctx: Ctx, filter: TaskFilter = {}): Promise<TaskWithContext[]> {
   const f = parse(taskFilterSchema, filter);
   return sql().unsafe(
-    `select t.*, c.company_name, p.name as project_name,
-       (t.status <> 'completed' and t.due_date < current_date) as is_overdue
-     from onboarding_tasks t
-     join clients c on c.id = t.client_id
-     join onboarding_projects p on p.id = t.project_id
-     where ($1::uuid is null or t.client_id = $1)
-       and ($2::uuid is null or t.project_id = $2)
-       and ($3::text is null or t.status = $3)
-       and ($4::text is null or t.priority = $4)
-       and ($5::boolean is not true or (t.status <> 'completed' and t.due_date < current_date))
+    `${TASK_SELECT}
+     where t.workspace_id = $1
+       and ($2::uuid is null or t.client_id = $2)
+       and ($3::uuid is null or t.project_id = $3)
+       and ($4::text is null or t.status = $4)
+       and ($5::text is null or t.priority = $5)
+       and ($6::boolean is not true or (t.status <> 'completed' and t.due_date < current_date))
      order by (t.status = 'completed'), t.due_date asc nulls last,
        array_position(array['urgent','high','medium','low'], t.priority), t.created_at`,
-    [f.client_id ?? null, f.project_id ?? null, f.status ?? null, f.priority ?? null, f.overdue ?? null],
+    [ctx.workspaceId, f.client_id ?? null, f.project_id ?? null, f.status ?? null, f.priority ?? null, f.overdue ?? null],
   ) as unknown as Promise<TaskWithContext[]>;
 }
 
-export async function getTask(id: string): Promise<TaskWithContext> {
+export async function getTask(ctx: Ctx, id: string): Promise<TaskWithContext> {
   const tid = parseId(id, "task_id");
-  const rows = (await sql().unsafe(
-    `select t.*, c.company_name, p.name as project_name,
-       (t.status <> 'completed' and t.due_date < current_date) as is_overdue
-     from onboarding_tasks t join clients c on c.id = t.client_id join onboarding_projects p on p.id = t.project_id
-     where t.id = $1`,
-    [tid],
-  )) as unknown as TaskWithContext[];
+  const rows = (await sql().unsafe(`${TASK_SELECT} where t.id = $1 and t.workspace_id = $2`, [tid, ctx.workspaceId])) as unknown as TaskWithContext[];
   if (!rows[0]) throw new ServiceError("NOT_FOUND", `No task found with id ${tid}`);
   return rows[0];
 }
 
-export async function createTask(
-  input: CreateTaskInput,
-  source: Source,
-): Promise<{ task: Task; project: Project; project_auto_created: boolean }> {
+export async function createTask(ctx: Ctx, input: CreateTaskInput): Promise<{ task: Task; project: Project; project_auto_created: boolean }> {
   const d = parse(createTaskSchema, input);
-  const client = await getClient(d.client_id);
+  const client = await getClient(ctx, d.client_id);
   let project: Project | undefined;
   let autoCreated = false;
   if (d.project_id) {
-    [project] = await sql()<Project[]>`select * from onboarding_projects where id = ${d.project_id}`;
+    [project] = await sql()<Project[]>`select * from onboarding_projects where id = ${d.project_id} and workspace_id = ${ctx.workspaceId}`;
     if (!project) throw new ServiceError("NOT_FOUND", `No onboarding project found with id ${d.project_id}`);
-    if (project.client_id !== client.id)
-      throw new ServiceError("VALIDATION", `Project ${d.project_id} does not belong to client ${client.company_name}`);
+    if (project.client_id !== client.id) throw new ServiceError("VALIDATION", `Project ${d.project_id} does not belong to client ${client.company_name}`);
   } else {
     // Prefer the client's most recent open project; otherwise create one so the task always has a home.
     [project] = await sql()<Project[]>`
-      select * from onboarding_projects where client_id = ${client.id}
+      select * from onboarding_projects where client_id = ${client.id} and workspace_id = ${ctx.workspaceId}
       order by (status in ('active','planning')) desc, created_at desc limit 1`;
     if (!project) {
-      project = await createProject({ client_id: client.id, name: `${client.company_name} Onboarding` }, source);
+      project = await createProject(ctx, { client_id: client.id, name: `${client.company_name} Onboarding` });
       autoCreated = true;
     }
   }
   const proj = project;
   const task = (await sql().begin(async (db) => {
     const [t] = await db<Task[]>`
-      insert into onboarding_tasks (project_id, client_id, title, description, notes, priority, status, due_date, completed_at)
-      values (${proj.id}, ${client.id}, ${d.title}, ${d.description ?? null}, ${d.notes ?? null}, ${d.priority}, ${d.status},
+      insert into onboarding_tasks (workspace_id, project_id, client_id, title, description, notes, priority, status, due_date, completed_at)
+      values (${ctx.workspaceId}, ${proj.id}, ${client.id}, ${d.title}, ${d.description ?? null}, ${d.notes ?? null}, ${d.priority}, ${d.status},
               ${d.due_date ?? null}, ${d.status === "completed" ? db`now()` : null})
       returning *`;
-    await log(
-      db as unknown as Tx,
-      { action: "task_created", description: `Task "${t.title}" added for ${client.company_name}`, client_id: client.id, project_id: proj.id, task_id: t.id },
-      source,
-    );
+    await log(db as unknown as Tx, ctx, {
+      action: "task_created",
+      description: `Task "${t.title}" added for ${client.company_name}`,
+      client_id: client.id,
+      project_id: proj.id,
+      task_id: t.id,
+    });
     return t;
   })) as Task;
   return { task, project: proj, project_auto_created: autoCreated };
 }
 
-export async function updateTask(id: string, input: UpdateTaskInput, source: Source): Promise<TaskWithContext> {
+export async function updateTask(ctx: Ctx, id: string, input: UpdateTaskInput): Promise<TaskWithContext> {
   const tid = parseId(id, "task_id");
   const supplied = defined(parse(updateTaskSchema, input));
   if (Object.keys(supplied).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
-  const existing = await getTask(tid);
+  const existing = await getTask(ctx, tid);
   const patch = changed(supplied, existing) as Record<string, unknown>;
   if (Object.keys(patch).length === 0) return existing;
   await sql().begin(async (db) => {
     const keys = Object.keys(patch);
-    await db`update onboarding_tasks set ${db(patch, keys)} where id = ${tid}`;
+    await db`update onboarding_tasks set ${db(patch, keys)} where id = ${tid} and workspace_id = ${ctx.workspaceId}`;
     const statusChanged = patch.status !== undefined && patch.status !== existing.status;
     if (statusChanged) {
       if (patch.status === "completed") await db`update onboarding_tasks set completed_at = now() where id = ${tid}`;
@@ -434,46 +446,49 @@ export async function updateTask(id: string, input: UpdateTaskInput, source: Sou
     }
     const base = { client_id: existing.client_id, project_id: existing.project_id, task_id: tid };
     if (statusChanged && patch.status === "completed") {
-      await log(db as unknown as Tx, { ...base, action: "task_completed", description: `Task "${existing.title}" completed (${existing.company_name})` }, source);
+      await log(db as unknown as Tx, ctx, { ...base, action: "task_completed", description: `Task "${existing.title}" completed (${existing.company_name})` });
     } else {
       const parts = keys.map((k) =>
         k === "status" ? `status → ${label(patch.status as string)}` : k === "priority" ? `priority → ${label(patch.priority as string)}` : k.replace(/_/g, " "),
       );
-      await log(
-        db as unknown as Tx,
-        { ...base, action: "task_updated", description: `Task "${(patch.title as string) ?? existing.title}" updated: ${parts.join(", ")}` },
-        source,
-      );
+      await log(db as unknown as Tx, ctx, {
+        ...base,
+        action: "task_updated",
+        description: `Task "${(patch.title as string) ?? existing.title}" updated: ${parts.join(", ")}`,
+      });
     }
   });
-  return getTask(tid);
+  return getTask(ctx, tid);
 }
 
-export async function deleteTask(id: string, source: Source) {
-  const t = await getTask(id);
+export async function deleteTask(ctx: Ctx, id: string) {
+  const t = await getTask(ctx, id);
   await sql().begin(async (db) => {
-    await db`delete from onboarding_tasks where id = ${t.id}`;
-    await log(
-      db as unknown as Tx,
-      { action: "task_deleted", description: `Task "${t.title}" deleted (${t.company_name})`, client_id: t.client_id, project_id: t.project_id },
-      source,
-    );
+    await db`delete from onboarding_tasks where id = ${t.id} and workspace_id = ${ctx.workspaceId}`;
+    await log(db as unknown as Tx, ctx, {
+      action: "task_deleted",
+      description: `Task "${t.title}" deleted (${t.company_name})`,
+      client_id: t.client_id,
+      project_id: t.project_id,
+    });
   });
   return { deleted: true as const, task_id: t.id, title: t.title, company_name: t.company_name };
 }
 
 /* --------------------------------------------------------- activity/stats */
 
-export async function listActivity(opts: { client_id?: string; limit?: number } = {}): Promise<Activity[]> {
+export async function listActivity(ctx: Ctx, opts: { client_id?: string; limit?: number } = {}): Promise<Activity[]> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
   const cid = opts.client_id ? parseId(opts.client_id, "client_id") : null;
   return sql()<Activity[]>`
-    select a.*, c.company_name from activity_logs a left join clients c on c.id = a.client_id
-    where (${cid}::uuid is null or a.client_id = ${cid})
+    select a.id, a.client_id, a.project_id, a.task_id, a.action, a.description, a.source, a.actor, a.created_at, c.company_name
+    from activity_logs a left join clients c on c.id = a.client_id
+    where a.workspace_id = ${ctx.workspaceId} and (${cid}::uuid is null or a.client_id = ${cid})
     order by a.created_at desc limit ${limit}`;
 }
 
-export async function getDashboardStats() {
+export async function getDashboardStats(ctx: Ctx) {
+  const w = ctx.workspaceId;
   const [r] = await sql()<
     {
       total_clients: number;
@@ -486,12 +501,12 @@ export async function getDashboardStats() {
     }[]
   >`
     select
-      (select count(*)::int from clients) as total_clients,
-      (select count(*)::int from onboarding_projects where status in ('active','planning')) as active_projects,
-      (select count(*)::int from clients where status = 'completed') as completed_onboardings,
-      (select count(*)::int from onboarding_tasks where status <> 'completed') as pending_tasks,
-      (select count(*)::int from onboarding_tasks where status <> 'completed' and due_date < current_date) as overdue_tasks,
-      (select count(*)::int from onboarding_tasks) as total_tasks,
-      (select count(*)::int from onboarding_tasks where status = 'completed') as completed_tasks`;
+      (select count(*)::int from clients where workspace_id = ${w}) as total_clients,
+      (select count(*)::int from onboarding_projects where workspace_id = ${w} and status in ('active','planning')) as active_projects,
+      (select count(*)::int from clients where workspace_id = ${w} and status = 'completed') as completed_onboardings,
+      (select count(*)::int from onboarding_tasks where workspace_id = ${w} and status <> 'completed') as pending_tasks,
+      (select count(*)::int from onboarding_tasks where workspace_id = ${w} and status <> 'completed' and due_date < current_date) as overdue_tasks,
+      (select count(*)::int from onboarding_tasks where workspace_id = ${w}) as total_tasks,
+      (select count(*)::int from onboarding_tasks where workspace_id = ${w} and status = 'completed') as completed_tasks`;
   return { ...r, overall_progress: r.total_tasks ? Math.round((100 * r.completed_tasks) / r.total_tasks) : 0 };
 }

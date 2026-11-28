@@ -25,7 +25,8 @@ Supabase Postgres     clients · onboarding_projects · onboarding_tasks · acti
 - The UI and MCP share the same service layer, so an MCP tool does exactly what the equivalent UI action does.
 - Database access happens only on the server, through `DATABASE_URL`. RLS is enabled with no policies, so Supabase's public anon API can't read the tables.
 - A composite foreign key guarantees a task's client always matches its project's client. Deletes cascade; activity rows are kept with their references set to null.
-- The dashboard is protected by `APP_PASSWORD` (HMAC session cookie). The MCP endpoint is protected by `MCP_API_KEY`.
+- **Accounts & tenancy:** email/password sign-up (scrypt hashes, DB-backed sessions). Every business record carries a `workspace_id`; every query is scoped to the caller's workspace and composite foreign keys stop cross-workspace references. Owners invite teammates with expiring links.
+- **MCP auth:** OAuth 2.1 authorization server built in (dynamic client registration, PKCE S256, rotating refresh tokens, RFC 9728/8414 discovery). Claude shows "Sign in with ClientFlow" and gets a token scoped to one workspace. Workspace API keys (`cfk_…`) are available for scripts. Only SHA-256 hashes of tokens/keys are stored.
 
 ## MCP tools
 
@@ -50,23 +51,24 @@ cp .env.example .env.local        # fill in values (a local Postgres works: post
 npm install
 npm run db:migrate                # needs DATABASE_URL exported in the shell
 npm run dev
-MCP_API_KEY=... npm run test:mcp  # end-to-end MCP test against http://localhost:3000/api/mcp
+MCP_API_KEY=cfk_... npm run test:mcp  # MCP test; create the key in Settings → API keys
 ```
 
 ## Deploy (Supabase + Vercel)
 
 1. **Supabase:** create a project. Copy *Connect → Transaction pooler* connection string (port 6543) and put your database password in it.
 2. **Schema:** run `DATABASE_URL="<that string>" npm run db:migrate`, or paste `db/schema.sql` into the Supabase SQL editor and run it.
-3. **Vercel:** *Add New → Project →* import this GitHub repo. The defaults are fine. Add these env vars:
+3. **Vercel:** *Add New → Project →* import this GitHub repo. Add env vars:
    - `DATABASE_URL`: the pooler string
-   - `MCP_API_KEY`: generate one with `openssl rand -hex 24`
-   - `APP_PASSWORD`: the dashboard password
-   - `APP_URL`: e.g. `https://clientflow-xyz.vercel.app` (you can add it after the first deploy, then redeploy)
-4. **Verify:** `MCP_URL=https://<app>/api/mcp MCP_API_KEY=<key> npm run test:mcp`
-5. **Connect Claude:** in claude.ai go to *Settings → Connectors → Add custom connector*. Use URL `https://<app>/api/mcp?key=<MCP_API_KEY>`.
-   For Claude Code: `claude mcp add --transport http clientflow https://<app>/api/mcp --header "Authorization: Bearer <key>"`.
+   - `APP_URL`: e.g. `https://clientflow-xyz.vercel.app` (recommended; used as the OAuth issuer)
+   - `APP_PASSWORD`: optional, only needed to claim data created before accounts existed
+4. **Sign up** at your URL to create the first workspace.
+5. **Connect Claude:** claude.ai → *Settings → Connectors → Add custom connector* → URL `https://<app>/api/mcp` → *Connect* → sign in → *Allow access*.
+   Claude Code: `claude mcp add --transport http clientflow https://<app>/api/mcp`.
+6. **Verify:** create an API key in Settings, then `MCP_URL=https://<app>/api/mcp MCP_API_KEY=cfk_... npm run test:mcp`
 
-## Known MVP limits
+## Known limits
 
-- Single workspace (single tenant). Multi-tenant accounts plus OAuth for the MCP connector are the next milestone.
-- A key passed as `?key=` can show up in request logs. Rotate `MCP_API_KEY` if it leaks. OAuth will replace this.
+- No email sending yet: no password-reset or email verification flow (an owner can't reset a teammate's password). Next milestone.
+- No login rate limiting beyond scrypt cost; add an edge rate limiter before a public launch.
+- Roles are owner/member only.

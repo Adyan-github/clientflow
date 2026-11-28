@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import clsx from "clsx";
-import { LayoutDashboard, Users, FolderKanban, CheckSquare, Activity, Plug, LogOut, Menu, X } from "lucide-react";
+import { LayoutDashboard, Users, FolderKanban, CheckSquare, Activity, Plug, LogOut, Menu, X, Settings } from "lucide-react";
 import { useState } from "react";
-import { logoutAction } from "@/app/actions";
+import { logoutAction, switchWorkspaceAction } from "@/app/actions";
 
 const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
@@ -28,13 +28,38 @@ export function Logo() {
   );
 }
 
-export function Sidebar({ showLogout }: { showLogout: boolean }) {
+type WS = { id: string; name: string };
+
+function WorkspaceSwitcher({ workspace, workspaces }: { workspace: WS; workspaces: WS[] }) {
+  if (workspaces.length < 2)
+    return <p className="truncate px-2.5 text-xs font-medium text-zinc-500">{workspace.name}</p>;
+  return (
+    <form action={switchWorkspaceAction} className="px-1.5">
+      <select
+        name="workspace_id"
+        defaultValue={workspace.id}
+        aria-label="Switch workspace"
+        onChange={(e) => e.currentTarget.form?.requestSubmit()}
+        className="w-full truncate rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs font-medium text-zinc-700"
+      >
+        {workspaces.map((w) => (
+          <option key={w.id} value={w.id}>{w.name}</option>
+        ))}
+      </select>
+    </form>
+  );
+}
+
+export function Sidebar({ user, workspace, workspaces }: { user: { name: string; email: string }; workspace: WS; workspaces: WS[] }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const isActive = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
 
   const nav = (
-    <nav className="flex flex-1 flex-col gap-0.5 px-3">
+    <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-3">
+      <div className="mb-3">
+        <WorkspaceSwitcher workspace={workspace} workspaces={workspaces} />
+      </div>
       {NAV.map(({ href, label, icon: Icon }) => (
         <Link
           key={href}
@@ -60,13 +85,25 @@ export function Sidebar({ showLogout }: { showLogout: boolean }) {
         >
           <Plug className="h-4 w-4" /> Connect Claude
         </Link>
-        {showLogout && (
-          <form action={logoutAction}>
-            <button className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900">
-              <LogOut className="h-4 w-4" /> Sign out
-            </button>
-          </form>
-        )}
+        <Link
+          href="/settings"
+          onClick={() => setOpen(false)}
+          className={clsx(
+            "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors",
+            isActive("/settings") ? "bg-white font-medium text-zinc-900 shadow-sm ring-1 ring-zinc-200" : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900",
+          )}
+        >
+          <Settings className="h-4 w-4" /> Settings
+        </Link>
+        <div className="mt-3 border-t border-zinc-200 px-2.5 pt-3">
+          <p className="truncate text-sm font-medium text-zinc-900">{user.name}</p>
+          <p className="truncate text-xs text-zinc-500">{user.email}</p>
+        </div>
+        <form action={logoutAction}>
+          <button className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900">
+            <LogOut className="h-4 w-4" /> Sign out
+          </button>
+        </form>
       </div>
     </nav>
   );

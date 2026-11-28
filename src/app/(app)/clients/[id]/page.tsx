@@ -1,3 +1,4 @@
+import { requireCtx } from "@/lib/session";
 import Link from "next/link";
 import { ChevronLeft, Pencil, Mail, Phone, Building2, CalendarDays, FolderKanban, ListTodo } from "lucide-react";
 import { getClientDetails } from "@/lib/services";
@@ -9,9 +10,10 @@ import { TaskTable } from "@/components/task-table";
 import { ActivityFeed } from "@/components/activity-feed";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const ctx = await requireCtx();
   const { id } = await params;
   try {
-    const d = await getClientDetails(id);
+    const d = await getClientDetails(ctx, id);
     return { title: d.client.company_name };
   } catch {
     return { title: "Client" };
@@ -19,8 +21,9 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 export default async function ClientPage({ params }: { params: Promise<{ id: string }> }) {
+  const ctx = await requireCtx();
   const { id } = await params;
-  const { client, progress, projects, tasks, activity } = await orNotFound(getClientDetails(id));
+  const { client, progress, projects, tasks, activity } = await orNotFound(getClientDetails(ctx, id));
   const del = deleteClientAction.bind(null, client.id);
 
   return (

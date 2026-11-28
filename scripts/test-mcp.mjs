@@ -1,5 +1,6 @@
 // End-to-end MCP test using the official SDK client.
-// Usage: MCP_URL="https://your-app.vercel.app/api/mcp" MCP_API_KEY=... node scripts/test-mcp.mjs
+// Usage: MCP_URL="https://your-app.vercel.app/api/mcp" MCP_API_KEY=cfk_... node scripts/test-mcp.mjs
+// (create a workspace API key in Settings → API keys; the test creates records in that workspace)
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 

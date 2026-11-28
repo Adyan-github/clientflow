@@ -1,3 +1,4 @@
+import { requireCtx } from "@/lib/session";
 import Link from "next/link";
 import { Plus, FolderKanban } from "lucide-react";
 import { listProjects } from "@/lib/services";
@@ -8,9 +9,10 @@ import { FilterSelect } from "@/components/forms";
 export const metadata = { title: "Onboarding Projects" };
 
 export default async function ProjectsPage({ searchParams }: { searchParams: Promise<{ status?: string }> }) {
+  const ctx = await requireCtx();
   const sp = await searchParams;
   const status = (PROJECT_STATUSES as readonly string[]).includes(sp.status ?? "") ? (sp.status as ProjectStatus) : undefined;
-  const projects = await listProjects({ status });
+  const projects = await listProjects(ctx, { status });
   return (
     <>
       <PageHeader

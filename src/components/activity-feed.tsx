@@ -31,6 +31,7 @@ export function ActivityFeed({ items, showClient = true }: { items: Activity[]; 
               <p className="text-sm text-zinc-800">{a.description}</p>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                 <span>{timeAgo(a.created_at)}</span>
+                {a.actor && <span>· {a.actor}</span>}
                 {showClient && a.company_name && <span>· {a.company_name}</span>}
                 <SourceTag source={a.source} />
               </div>

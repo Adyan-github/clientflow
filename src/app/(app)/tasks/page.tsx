@@ -1,3 +1,4 @@
+import { requireCtx } from "@/lib/session";
 import Link from "next/link";
 import { CheckSquare, X } from "lucide-react";
 import { listClients, listTasks } from "@/lib/services";
@@ -9,12 +10,13 @@ import { TaskTable } from "@/components/task-table";
 export const metadata = { title: "Tasks" };
 
 export default async function TasksPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const ctx = await requireCtx();
   const sp = await searchParams;
   const status = (TASK_STATUSES as readonly string[]).includes(sp.status ?? "") ? (sp.status as TaskStatus) : undefined;
   const priority = (PRIORITIES as readonly string[]).includes(sp.priority ?? "") ? (sp.priority as Priority) : undefined;
   const client_id = uuid.safeParse(sp.client).success ? sp.client : undefined;
   const overdue = sp.overdue === "1";
-  const [tasks, clients] = await Promise.all([listTasks({ status, priority, client_id, overdue }), listClients()]);
+  const [tasks, clients] = await Promise.all([listTasks(ctx, { status, priority, client_id, overdue }), listClients(ctx)]);
   const filtered = !!(status || priority || client_id || overdue);
   const qs = new URLSearchParams(Object.entries(sp).filter(([, v]) => v) as [string, string][]).toString();
 

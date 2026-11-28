@@ -1,3 +1,4 @@
+import { requireCtx } from "@/lib/session";
 import Link from "next/link";
 import { Users, FolderKanban, CheckCircle2, ListTodo, AlertCircle, TrendingUp, Plus, Plug } from "lucide-react";
 import { getDashboardStats, listActivity, listClients, listTasks } from "@/lib/services";
@@ -20,11 +21,12 @@ function Stat({ label, value, icon: Icon, tone = "text-zinc-500", href }: { labe
 }
 
 export default async function OverviewPage() {
+  const ctx = await requireCtx();
   const [stats, activity, clients, overdue] = await Promise.all([
-    getDashboardStats(),
-    listActivity({ limit: 8 }),
-    listClients(),
-    listTasks({ overdue: true }),
+    getDashboardStats(ctx),
+    listActivity(ctx, { limit: 8 }),
+    listClients(ctx),
+    listTasks(ctx, { overdue: true }),
   ]);
   const active = clients.filter((c) => c.status === "in_progress" || c.status === "not_started").slice(0, 6);
 
