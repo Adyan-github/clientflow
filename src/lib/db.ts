@@ -12,7 +12,9 @@ function createClient() {
   return postgres(url, {
     // Supabase's transaction pooler (port 6543) does not support prepared statements.
     prepare: false,
-    max: process.env.VERCEL ? 1 : 5,
+    // Parallel queries each need their own connection: queuing several onto one connection
+    // (pipelining) hangs behind Supabase's transaction pooler. The pooler handles many clients cheaply.
+    max: 6,
     idle_timeout: 20,
     connect_timeout: 15,
     ssl: isLocal ? false : "require",
