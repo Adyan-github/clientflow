@@ -1,9 +1,12 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+// Works in both the Node.js and Edge (middleware) runtimes: uses Web Crypto only.
+
+export const SESSION_COOKIE = "cf_session";
 
 export function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a);
-  const bb = Buffer.from(b);
-  return ab.length === bb.length && timingSafeEqual(ab, bb);
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 /** Validates the MCP access token from `Authorization: Bearer <key>` or `?key=<key>`. */
@@ -16,9 +19,12 @@ export function checkMcpAuth(req: Request): "ok" | "unconfigured" | "denied" {
   return (bearer && safeEqual(bearer, expected)) || (query && safeEqual(query, expected)) ? "ok" : "denied";
 }
 
-/** Session cookie value for the dashboard: an HMAC of the app password, so the password itself is never stored client-side. */
-export function sessionToken(): string | null {
+/** Dashboard session cookie value: HMAC-SHA256 of a fixed label keyed by APP_PASSWORD (the password never leaves the server). */
+export async function sessionToken(): Promise<string | null> {
   const pw = process.env.APP_PASSWORD;
   if (!pw) return null;
-  return createHmac("sha256", pw).update("clientflow-session-v1").digest("hex");
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(pw), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode("clientflow-session-v1"));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
 }

@@ -127,6 +127,12 @@ function defined<T extends object>(obj: T): Partial<T> {
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
+/** Drops supplied fields whose value equals what is already stored, so logs record real changes only. */
+function changed<T extends object>(patch: Partial<T>, existing: object): Partial<T> {
+  const cur = existing as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(patch).filter(([k, v]) => (cur[k] ?? null) !== (v ?? null))) as Partial<T>;
+}
+
 type Tx = ReturnType<typeof sql>;
 
 async function log(
@@ -212,9 +218,11 @@ export async function createClient(input: CreateClientInput, source: Source): Pr
 
 export async function updateClient(id: string, input: UpdateClientInput, source: Source): Promise<Client> {
   const cid = parseId(id, "client_id");
-  const patch = defined(parse(updateClientSchema, input));
-  if (Object.keys(patch).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
+  const supplied = defined(parse(updateClientSchema, input));
+  if (Object.keys(supplied).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
   const existing = await getClient(cid);
+  const patch = changed(supplied, existing);
+  if (Object.keys(patch).length === 0) return existing;
   const start = patch.start_date !== undefined ? patch.start_date : existing.start_date;
   const end = patch.expected_completion_date !== undefined ? patch.expected_completion_date : existing.expected_completion_date;
   if (start && end && end < start) throw new ServiceError("VALIDATION", "Expected completion date cannot be before the start date");
@@ -286,9 +294,11 @@ export async function createProject(input: CreateProjectInput, source: Source): 
 
 export async function updateProject(id: string, input: UpdateProjectInput, source: Source): Promise<Project> {
   const pid = parseId(id, "project_id");
-  const patch = defined(parse(updateProjectSchema, input));
-  if (Object.keys(patch).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
+  const supplied = defined(parse(updateProjectSchema, input));
+  if (Object.keys(supplied).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
   const existing = await getProject(pid);
+  const patch = changed(supplied, existing);
+  if (Object.keys(patch).length === 0) return existing;
   const start = patch.start_date !== undefined ? patch.start_date : existing.start_date;
   const end = patch.expected_completion_date !== undefined ? patch.expected_completion_date : existing.expected_completion_date;
   if (start && end && end < start) throw new ServiceError("VALIDATION", "Expected completion date cannot be before the start date");
@@ -409,9 +419,11 @@ export async function createTask(
 
 export async function updateTask(id: string, input: UpdateTaskInput, source: Source): Promise<TaskWithContext> {
   const tid = parseId(id, "task_id");
-  const patch = defined(parse(updateTaskSchema, input)) as Record<string, unknown>;
-  if (Object.keys(patch).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
+  const supplied = defined(parse(updateTaskSchema, input));
+  if (Object.keys(supplied).length === 0) throw new ServiceError("VALIDATION", "No fields supplied to update");
   const existing = await getTask(tid);
+  const patch = changed(supplied, existing) as Record<string, unknown>;
+  if (Object.keys(patch).length === 0) return existing;
   await sql().begin(async (db) => {
     const keys = Object.keys(patch);
     await db`update onboarding_tasks set ${db(patch, keys)} where id = ${tid}`;
